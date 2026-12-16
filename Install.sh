@@ -547,22 +547,33 @@ try_install_sudo() {
 }
 
 require_root_tools() {
-    if ! command -v sudo &>/dev/null; then
-        if ! try_install_sudo; then
-            error "sudo is not available on this system and could not be installed automatically."
-            error "Install it manually, then re-run this script. Examples: 'apt-get install -y sudo' (Debian/Ubuntu, as root), 'dnf install -y sudo' (Fedora/RHEL), or 'apk add sudo' (Alpine)."
-            exit 1
+    local script_path
+    if [[ "$(id -u)" -eq 0 ]]; then
+        return 0
+    fi
+
+    # Prefer sudo when available. If this account is not allowed to use it,
+    # offer a root-password path through su instead of failing immediately.
+    if command -v sudo &>/dev/null && sudo -v 2>/dev/null; then
+        return 0
+    fi
+
+    error "This setup changes sshd configuration, installs system packages, and may create system services; those steps require administrator privileges."
+    if [[ "${OLA_INSTALL_ROOT_REEXEC:-0}" != "1" ]] && command -v su &>/dev/null; then
+        if confirm "Retry the installer as root using the VPS root password (if enabled)?"; then
+            script_path=$(readlink -f -- "$0" 2>/dev/null || printf '%s' "$0")
+            if [[ "$script_path" != /* || ! -r "$script_path" ]]; then
+                error "Cannot locate the installer file for safe root re-execution. Run it from a saved local file."
+                exit 1
+            fi
+            info "Re-running the same installer as root. You will be prompted for the root password."
+            su -c 'OLA_INSTALL_ROOT_REEXEC=1 exec bash "$1"' root "$script_path"
+            exit $?
         fi
     fi
-    # FIX (Medium #9): the original script only checked that the `sudo`
-    # binary existed, not that the current user can actually use it. This
-    # caused late, confusing failures deep into the script instead of a
-    # clear failure up front.
-    if ! sudo -v 2>/dev/null; then
-        error "The current user does not appear to have sudo privileges (or the sudo password was refused)."
-        error "If your account was just added to the sudo group, disconnect/reconnect your SSH session and re-run this script."
-        exit 1
-    fi
+
+    error "No working sudo access or root-password escalation is available. Full SSH/tunnel setup cannot run as an unprivileged account. Ask your VPS provider/admin to grant sudo or run this script as root."
+    exit 1
 }
 
 
