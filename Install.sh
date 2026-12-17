@@ -1072,6 +1072,7 @@ PY
     cloudflared tunnel route dns "$tunnel_name" "$host" || return 1
     info "Starting user-owned tunnel in the foreground. Keep this terminal/session open; press Ctrl+C to stop it."
     warn "SSH access over this hostname may require a Cloudflare Access application and policy. The tunnel does not create an SSH user or grant login access."
+    info "Client command (replace the login name if needed): ssh -o ProxyCommand=\"cloudflared access ssh --hostname ${host}\" ${USER:-user}@${host}"
     cloudflared tunnel --config "$config_file" run "$tunnel_id"
 }
 
