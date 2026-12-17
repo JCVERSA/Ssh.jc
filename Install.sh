@@ -3,8 +3,9 @@
 # setup-ssh-tunnel.sh
 # Interactive installer: OpenSSH server + Cloudflare Tunnel (SSH access via a domain)
 #
-# Compatible with Ubuntu/Debian. Requires root access (sudo) and a domain
-# already added to a Cloudflare account.
+# Compatible with Ubuntu/Debian. Full SSH setup needs root; a regular user can
+# create a user-space Cloudflare Tunnel to an already-running local SSH server.
+# Cloudflare Named Tunnel mode requires a domain in the user's Cloudflare account.
 #
 # Usage:
 #   chmod +x setup-ssh-tunnel.sh
@@ -443,107 +444,16 @@ create_admin_user() {
     state_set user "$username"
 }
 
-# Tries to install sudo with the system package manager. This function is
-# only called when the script is already running as root, so every attempt is
-# best-effort: a failed manager never aborts the script, we simply move on to
-# the next one and report at the end if sudo is still missing.
-install_sudo_as_root() {
-    if command -v apt-get &>/dev/null; then
-        info "Trying to install sudo with apt-get ..."
-        DEBIAN_FRONTEND=noninteractive apt-get update 2>&1 | tee -a "$LOG_FILE" || true
-        DEBIAN_FRONTEND=noninteractive apt-get install -y sudo 2>&1 | tee -a "$LOG_FILE" || true
-        command -v sudo &>/dev/null && return 0
-    fi
-    if command -v apt &>/dev/null; then
-        info "Trying to install sudo with apt ..."
-        DEBIAN_FRONTEND=noninteractive apt update 2>&1 | tee -a "$LOG_FILE" || true
-        DEBIAN_FRONTEND=noninteractive apt install -y sudo 2>&1 | tee -a "$LOG_FILE" || true
-        command -v sudo &>/dev/null && return 0
-    fi
-    if command -v dnf &>/dev/null; then
-        info "Trying to install sudo with dnf ..."
-        dnf install -y sudo 2>&1 | tee -a "$LOG_FILE" || true
-        command -v sudo &>/dev/null && return 0
-    fi
-    if command -v microdnf &>/dev/null; then
-        info "Trying to install sudo with microdnf ..."
-        microdnf install -y sudo 2>&1 | tee -a "$LOG_FILE" || true
-        command -v sudo &>/dev/null && return 0
-    fi
-    if command -v yum &>/dev/null; then
-        info "Trying to install sudo with yum ..."
-        yum install -y sudo 2>&1 | tee -a "$LOG_FILE" || true
-        command -v sudo &>/dev/null && return 0
-    fi
-    if command -v apk &>/dev/null; then
-        info "Trying to install sudo with apk ..."
-        apk update 2>&1 | tee -a "$LOG_FILE" || true
-        apk add --no-cache sudo 2>&1 | tee -a "$LOG_FILE" || true
-        command -v sudo &>/dev/null && return 0
-    fi
-    if command -v pacman &>/dev/null; then
-        info "Trying to install sudo with pacman ..."
-        # No -Sy here: a partial sync/upgrade can break Arch-based systems.
-        pacman -S --noconfirm sudo 2>&1 | tee -a "$LOG_FILE" || true
-        command -v sudo &>/dev/null && return 0
-    fi
-    if command -v zypper &>/dev/null; then
-        info "Trying to install sudo with zypper ..."
-        zypper --non-interactive refresh 2>&1 | tee -a "$LOG_FILE" || true
-        zypper --non-interactive install -y sudo 2>&1 | tee -a "$LOG_FILE" || true
-        command -v sudo &>/dev/null && return 0
-    fi
-    if command -v xbps-install &>/dev/null; then
-        info "Trying to install sudo with xbps-install ..."
-        xbps-install -Sy sudo 2>&1 | tee -a "$LOG_FILE" || true
-        command -v sudo &>/dev/null && return 0
-    fi
-    return 1
-}
-
-# Best-effort sudo bootstrap for minimal VPS images where sudo is absent.
-# As root we can install it directly. As a normal user we can try once via
-# `su` (which will ask for the root password) and add that user to the sudo
-# group. Any failure is reported cleanly; the script never continues without
-# a working sudo.
-try_install_sudo() {
-    command -v sudo &>/dev/null && return 0
-
-    warn "sudo is not installed. Trying to install it automatically ..."
-
+# The installer runs privileged operations only after require_root_tools has
+# switched the entire process to root. This wrapper keeps root-capable VPS
+# images working even when they do not have the sudo package installed.
+sudo() {
     if [[ "$(id -u)" -eq 0 ]]; then
-        install_sudo_as_root || true
-        hash -r 2>/dev/null || true
-        if command -v sudo &>/dev/null; then
-            ok "sudo installed successfully."
-            return 0
-        fi
-    elif command -v su &>/dev/null; then
-        warn "sudo is missing and this is not a root shell. Trying once via su (root password required) ..."
-        local current_user user_q su_cmd
-        current_user=$(id -un)
-        printf -v user_q '%q' "$current_user"
-        su_cmd="export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin DEBIAN_FRONTEND=noninteractive; "
-        su_cmd+="if command -v apt-get >/dev/null 2>&1; then apt-get update; apt-get install -y sudo; "
-        su_cmd+="elif command -v apt >/dev/null 2>&1; then apt update; apt install -y sudo; "
-        su_cmd+="elif command -v dnf >/dev/null 2>&1; then dnf install -y sudo; "
-        su_cmd+="elif command -v microdnf >/dev/null 2>&1; then microdnf install -y sudo; "
-        su_cmd+="elif command -v yum >/dev/null 2>&1; then yum install -y sudo; "
-        su_cmd+="elif command -v apk >/dev/null 2>&1; then apk update; apk add --no-cache sudo; "
-        su_cmd+="elif command -v pacman >/dev/null 2>&1; then pacman -S --noconfirm sudo; "
-        su_cmd+="elif command -v zypper >/dev/null 2>&1; then zypper --non-interactive refresh; zypper --non-interactive install -y sudo; "
-        su_cmd+="elif command -v xbps-install >/dev/null 2>&1; then xbps-install -Sy sudo; fi; "
-        su_cmd+="if getent group sudo >/dev/null 2>&1; then usermod -aG sudo ${user_q} 2>/dev/null || adduser ${user_q} sudo 2>/dev/null || true; fi"
-        if su -c "$su_cmd"; then
-            hash -r 2>/dev/null || true
-            if command -v sudo &>/dev/null; then
-                ok "sudo installed successfully."
-                return 0
-            fi
-        fi
+        command "$@"
+    else
+        error "Internal safety check: privileged operation attempted without root."
+        return 1
     fi
-
-    return 1
 }
 
 require_root_tools() {
@@ -552,27 +462,21 @@ require_root_tools() {
         return 0
     fi
 
-    # Prefer sudo when available. If this account is not allowed to use it,
-    # offer a root-password path through su instead of failing immediately.
-    if command -v sudo &>/dev/null && sudo -v 2>/dev/null; then
-        return 0
-    fi
-
-    error "This setup changes sshd configuration, installs system packages, and may create system services; those steps require administrator privileges."
+    error "This installer needs administrator access to install packages and configure SSH. It will ask for the VPS ROOT password only; it will not request the current user's sudo password."
     if [[ "${OLA_INSTALL_ROOT_REEXEC:-0}" != "1" ]] && command -v su &>/dev/null; then
-        if confirm "Retry the installer as root using the VPS root password (if enabled)?"; then
+        if confirm "Continue by switching to root? (enter the VPS root password at the next prompt)"; then
             script_path=$(readlink -f -- "$0" 2>/dev/null || printf '%s' "$0")
             if [[ "$script_path" != /* || ! -r "$script_path" ]]; then
-                error "Cannot locate the installer file for safe root re-execution. Run it from a saved local file."
+                error "Cannot locate the installer file for root re-execution. Save it locally and run it from that file."
                 exit 1
             fi
-            info "Re-running the same installer as root. You will be prompted for the root password."
+            info "Switching to root now. Enter the VPS root password when prompted by su."
             su -c 'OLA_INSTALL_ROOT_REEXEC=1 exec bash "$1"' root "$script_path"
             exit $?
         fi
     fi
 
-    error "No working sudo access or root-password escalation is available. Full SSH/tunnel setup cannot run as an unprivileged account. Ask your VPS provider/admin to grant sudo or run this script as root."
+    error "Root-password login is unavailable or was declined. Full setup cannot run as an unprivileged account. Use your VPS provider console to enable/root-run this installer, or ask the VPS administrator to run it."
     exit 1
 }
 
@@ -1048,6 +952,129 @@ manage_tunnels() {
     esac
 }
 
+# Install and run a Named Cloudflare SSH tunnel entirely in the invoking
+# user's home. This does NOT install/configure sshd or create a system service.
+install_cloudflared_user() {
+    local arch asset metadata meta_file binary_tmp digest download_url base host tunnel_name tunnel_id cred_file config_file port="${USER_TUNNEL_PORT:-22}"
+    local -a asset_data=()
+    if ! command -v curl >/dev/null 2>&1 || ! command -v python3 >/dev/null 2>&1 || ! command -v sha256sum >/dev/null 2>&1; then
+        error "User mode requires curl, python3 and sha256sum. Ask the VPS provider/admin to provide these; this mode cannot install system packages."
+        return 1
+    fi
+    case "$(uname -m)" in
+        x86_64|amd64) arch=amd64 ;;
+        aarch64|arm64) arch=arm64 ;;
+        armv7l|armv6l) arch=arm ;;
+        *) error "Unsupported CPU architecture: $(uname -m)"; return 1 ;;
+    esac
+
+    mkdir -p -m 0700 "$HOME/.local/bin" "$HOME/.cloudflared" || return 1
+    chmod 0700 "$HOME/.cloudflared"
+    if ! command -v cloudflared >/dev/null 2>&1 && [[ ! -x "$HOME/.local/bin/cloudflared" ]]; then
+        title "Installing cloudflared for this user (no sudo)"
+        metadata=$(mktemp "${TMPDIR:-/tmp}/cloudflared-release-XXXXXX.json") || return 1
+        binary_tmp=$(mktemp "${TMPDIR:-/tmp}/cloudflared-bin-XXXXXX") || { rm -f "$metadata"; return 1; }
+        if ! curl -fsSL --connect-timeout 15 --max-time 60 --max-filesize 5242880 https://api.github.com/repos/cloudflare/cloudflared/releases/latest -o "$metadata"; then
+            error "Could not fetch Cloudflare's GitHub release metadata."
+            rm -f "$metadata" "$binary_tmp"
+            return 1
+        fi
+        mapfile -t asset_data < <(python3 - "$metadata" "$arch" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    release=json.load(f)
+name=f"cloudflared-linux-{sys.argv[2]}"
+for asset in release.get("assets", []):
+    if asset.get("name") == name:
+        print(asset.get("digest", "").removeprefix("sha256:"))
+        print(asset.get("browser_download_url", ""))
+        break
+PY
+)
+        digest="${asset_data[0]:-}"
+        download_url="${asset_data[1]:-}"
+        if [[ ! "$digest" =~ ^[a-fA-F0-9]{64}$ || "$download_url" != https://github.com/cloudflare/cloudflared/releases/download/* ]]; then
+            error "No valid SHA-256-published cloudflared binary was found for linux-${arch}; refusing an unverified install."
+            rm -f "$metadata" "$binary_tmp"
+            return 1
+        fi
+        info "Downloading the verified Cloudflare cloudflared binary for linux-${arch}."
+        if ! curl -fL --connect-timeout 15 --max-time 180 --max-filesize 67108864 "$download_url" -o "$binary_tmp" || [[ "$(sha256sum "$binary_tmp" | awk '{print $1}')" != "${digest,,}" ]]; then
+            error "cloudflared download failed or its SHA-256 did not match GitHub's release metadata."
+            rm -f "$metadata" "$binary_tmp"
+            return 1
+        fi
+        install -m 0700 "$binary_tmp" "$HOME/.local/bin/cloudflared" || { rm -f "$metadata" "$binary_tmp"; return 1; }
+        rm -f "$metadata" "$binary_tmp"
+    fi
+    if [[ -x "$HOME/.local/bin/cloudflared" ]]; then
+        PATH="$HOME/.local/bin:$PATH"
+        export PATH
+    fi
+    if ! command -v cloudflared >/dev/null 2>&1; then
+        error "cloudflared is not available in PATH or ~/.local/bin."
+        return 1
+    fi
+
+    title "User-space SSH tunnel"
+    info "This mode only tunnels to an SSH server already running on this VPS; it does not install or alter sshd."
+    while true; do
+        port=$(ask "Local SSH port already served on this VPS" "${port:-22}")
+        if [[ "$port" =~ ^[0-9]+$ ]] && ((10#$port >= 1 && 10#$port <= 65535)); then break; fi
+        error "Enter a valid TCP port from 1 to 65535."
+    done
+    if ! python3 - "$port" <<'PY'
+import socket, sys
+try:
+    with socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=3):
+        pass
+except OSError:
+    raise SystemExit(1)
+PY
+    then
+        error "Nothing accepted a TCP connection on 127.0.0.1:${port}. Ask the VPS administrator to enable SSH first; this mode cannot start sshd without root."
+        return 1
+    fi
+    if [[ ! -f "$HOME/.cloudflared/cert.pem" ]]; then
+        info "Cloudflare login will open a URL. Complete it for the zone you want to use."
+        cloudflared tunnel login || return 1
+    fi
+    [[ -f "$HOME/.cloudflared/cert.pem" ]] || { error "Cloudflare login certificate was not created."; return 1; }
+    chmod 0600 "$HOME/.cloudflared/cert.pem" || return 1
+
+    tunnel_name=$(ask_tunnel_name "Name for the Cloudflare tunnel" "ssh-${USER:-user}")
+    tunnel_id=$(cloudflared tunnel list --output json 2>/dev/null | python3 -c 'import json,sys; n=sys.argv[1]; a=json.load(sys.stdin); print(next((x.get("id","") for x in a if x.get("name")==n),""))' "$tunnel_name" 2>/dev/null || true)
+    if [[ -z "$tunnel_id" ]]; then
+        info "Creating Cloudflare tunnel '$tunnel_name'."
+        cloudflared tunnel create "$tunnel_name" || return 1
+        tunnel_id=$(cloudflared tunnel list --output json 2>/dev/null | python3 -c 'import json,sys; n=sys.argv[1]; a=json.load(sys.stdin); print(next((x.get("id","") for x in a if x.get("name")==n),""))' "$tunnel_name" 2>/dev/null || true)
+    fi
+    [[ "$tunnel_id" =~ ^[A-Fa-f0-9-]{36}$ ]] || { error "Could not find a valid tunnel ID for '$tunnel_name'."; return 1; }
+    cred_file="$HOME/.cloudflared/${tunnel_id}.json"
+    [[ -f "$cred_file" ]] || { error "Tunnel credentials not found at $cred_file."; return 1; }
+    chmod 0600 "$cred_file" || return 1
+
+    while true; do
+        host=$(ask "SSH hostname in your Cloudflare-managed zone (e.g. ssh.example.com)" "")
+        if is_valid_hostname "$host"; then break; fi
+        error "Enter a valid hostname."
+    done
+    config_file="$HOME/.cloudflared/config-${tunnel_id}.yml"
+    python3 - "$config_file" "$tunnel_id" "$cred_file" "$host" "$port" <<'PY'
+import json, os, sys
+path, tid, cred, host, port=sys.argv[1:]
+tmp=path+".tmp"
+with open(tmp,"w",encoding="utf-8") as f:
+    f.write(f"tunnel: {tid}\ncredentials-file: {json.dumps(cred)}\ningress:\n  - hostname: {host}\n    service: ssh://127.0.0.1:{port}\n  - service: http_status:404\n")
+os.chmod(tmp,0o600)
+os.replace(tmp,path)
+PY
+    cloudflared tunnel route dns "$tunnel_name" "$host" || return 1
+    info "Starting user-owned tunnel in the foreground. Keep this terminal/session open; press Ctrl+C to stop it."
+    warn "SSH access over this hostname may require a Cloudflare Access application and policy. The tunnel does not create an SSH user or grant login access."
+    cloudflared tunnel --config "$config_file" run "$tunnel_id"
+}
+
 banner
 info "Command details will also be logged to: $LOG_FILE"
 
@@ -1056,7 +1083,21 @@ info "Command details will also be logged to: $LOG_FILE"
 # ---------------------------------------------------------------------------
 title "Pre-flight checks"
 
-require_root_tools
+if [[ "$(id -u)" -eq 0 ]]; then
+    require_root_tools
+else
+    title "Choose an installation path"
+    echo "  1) Full system setup (requires the VPS root password)"
+    echo "  2) User-space SSH tunnel only (no root password; requires SSH already running)"
+    echo "  3) Quit"
+    PRIVILEGE_MODE=$(ask "Choice (1-3)" "2")
+    case "$PRIVILEGE_MODE" in
+        1) require_root_tools ;;
+        2) install_cloudflared_user; exit $? ;;
+        3) info "No changes made."; exit 0 ;;
+        *) error "Invalid choice."; exit 1 ;;
+    esac
+fi
 
 if [[ -f /etc/os-release ]]; then
     # /etc/os-release is a trusted runtime file provided by the OS.

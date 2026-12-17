@@ -69,20 +69,14 @@ Le pack comprend :
 
 Le pack est “best-effort” : si un composant échoue, les autres sont quand même tentés et les échecs sont résumés dans le log. Dans le menu dédié, le script termine avec une erreur si au moins un composant a échoué ; dans l’installation complète, il avertit et continue vers SSH + tunnel.
 
-## Et si `sudo` est absent ?
+## Lancer `Install.sh` sans privilèges sudo pour le compte courant
 
-Sur les images VPS minimales, `sudo` n’est pas toujours installé. `Install.sh` essaie maintenant de l’installer automatiquement, sans casser le script si une méthode échoue :
+`Install.sh` ne demande jamais le mot de passe sudo du compte courant. Depuis un compte normal, il propose deux chemins :
 
-- en root : `apt-get`, `apt`, `dnf`, `microdnf`, `yum`, `apk`, `pacman`, `zypper`, `xbps-install` ;
-- en utilisateur normal : une tentative via `su` (mot de passe root demandé), avec ajout de l’utilisateur au groupe `sudo` si possible.
+1. **Tunnel utilisateur (sans root)** : installe `cloudflared` dans `~/.local/bin` après vérification du SHA-256 publié par GitHub, conserve les identifiants/configurations dans `~/.cloudflared` avec des permissions privées, et expose un serveur SSH déjà actif sur `localhost`. Cette option ne modifie pas `sshd`, n’installe pas OpenSSH et ne configure aucun service au démarrage. Elle nécessite `curl`, `python3`, `sha256sum`, un serveur SSH local déjà actif et une zone Cloudflare autorisée.
+2. **Installation système complète** : demande confirmation puis passe à `su`; le mot de passe demandé est celui du compte **root**. Le script relance son propre fichier avec les privilèges root. Lancé directement en root, il ne requiert pas que le paquet `sudo` soit installé.
 
-Si toutes les tentatives échouent, le script s’arrête proprement avec les commandes manuelles à lancer. Exemple Debian/Ubuntu en root :
-
-```bash
-apt-get update && apt-get install -y sudo
-```
-
-Si ton compte vient juste d’être ajouté au groupe `sudo`, reconnecte ta session SSH puis relance le script.
+Si le compte root est verrouillé ou si le fournisseur VPS désactive `su`/le mot de passe root, la voie système complète n’est pas possible depuis un compte normal. Utilise la console du fournisseur ou demande à l’administrateur d’exécuter l’installation. Le tunnel utilisateur peut fonctionner sans cela uniquement si le serveur SSH existe et tourne déjà.
 
 ## Notes de sécurité pour `Install.sh`
 
